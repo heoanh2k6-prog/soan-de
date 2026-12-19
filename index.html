@@ -10,6 +10,7 @@
 <script>
 /* ===== Đọc file Word (.docx): chữ, bảng, ảnh, MathType (MTEF), iu iu (Formula.json), OMML ===== */
 const DocImport = (() => {
+  const fractionMarkup = (num, den) => '\\frac{' + num + '}{' + den + '}';
   // ---------- CFB (OLE compound file) reader ----------
   function cfbRead(u8) {
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -230,7 +231,7 @@ const DocImport = (() => {
             const open = C[0] ? charText(C[0]) : '([{|‖⌊⌈'[s] || '(', close = C[1] ? charText(C[1]) : ')]}|‖⌋⌉'[s] || ')';
             out += open + lineMk(L[0]) + close;
           } else if (s === 10) { const r = lineMk(L[0]), n = lineMk(L[1]).trim(); out += (n ? '∛' : '√') + '(' + r + ')'; }
-          else if (s === 11) { out += '(' + lineMk(L[0]) + ')/(' + lineMk(L[1]) + ')'; }
+          else if (s === 11) { out += fractionMarkup(lineMk(L[0]), lineMk(L[1])); }
           else if (s === 14) out += ' ' + arrowOf(it) + ' ';
           else if (s === 30 || s === 31 || s === 32 || s === 12 || s === 13) out += lineMk(L[0]);
           else out += L.map(lineMk).join(' ');
@@ -263,7 +264,7 @@ const DocImport = (() => {
     const grp = s => (/^[A-Za-z0-9]$/.test(s) ? s : '{' + s + '}');
     const n2 = n => {
       if (!n) return '';
-      const k = n.kind, ch = n.children || [];
+      const k = n.kind || n.type, ch = n.children || [];
       if (k === 'run' || k === 'Run' || n.text !== undefined && !ch.length) return n.text || '';
       if (k === 'row' || k === 'Row') return ch.map(n2).join('');
       if (k === 'script' || k === 'Script') {
@@ -279,7 +280,7 @@ const DocImport = (() => {
         if (v === 2) return ' ' + (lab ? '<-' + lab + '->' : '<-->') + ' ';
         return ' ' + (lab ? '-' + lab + '->' : '-->') + ' ';
       }
-      if (k === 'fraction' || k === 'Fraction') return '(' + n2(ch[0]) + ')/(' + n2(ch[1]) + ')';
+      if (k === 'fraction' || k === 'Fraction') return fractionMarkup(n2(ch[0]), n2(ch[1]));
       if (k === 'root' || k === 'Root') return '√(' + n2(ch[0]) + ')';
       if (k === 'fence' || k === 'Fence') return '(' + ch.map(n2).join('') + ')';
       return ch.map(n2).join(' ');
@@ -302,7 +303,7 @@ const DocImport = (() => {
         else if (n === 'sSup') { const u = walk(one(c, 'sup')); s += walk(one(c, 'e')) + (u === 'o' || u === '°' ? '^o' : '^' + grp(u)); }
         else if (n === 'sSubSup') s += walk(one(c, 'e')) + '_' + grp(walk(one(c, 'sub'))) + '^' + grp(walk(one(c, 'sup')));
         else if (n === 'sPre') s += '^' + grp(walk(one(c, 'sup'))) + '_' + grp(walk(one(c, 'sub'))) + walk(one(c, 'e'));
-        else if (n === 'f') s += '(' + walk(one(c, 'num')) + ')/(' + walk(one(c, 'den')) + ')';
+        else if (n === 'f') s += fractionMarkup(walk(one(c, 'num')), walk(one(c, 'den')));
         else if (n === 'rad') s += '√(' + walk(one(c, 'e')) + ')';
         else if (n === 'd') s += '(' + kids(c, 'e').map(walk).join(', ') + ')';
         else if (n === 'groupChr') {
@@ -428,7 +429,16 @@ const DocImport = (() => {
                 }
               } else if (m === 'drawing' || m === 'pict') {
                 const bl = q.getElementsByTagNameNS('*', 'blip')[0] || q.getElementsByTagNameNS('*', 'imagedata')[0];
-                if (bl) { const ex = q.getElementsByTagNameNS('*', 'extent')[0]; const k = await loadImage(attr(bl, 'embed') || attr(bl, 'id'), ex ? +attr(ex, 'cx') / 12700 : null); if (k) raw(`\n[HÌNH: ảnh ${k} trong file Word]\n`); }
+                if (bl) {
+                  const ex = q.getElementsByTagNameNS('*', 'extent')[0];
+                  const k = await loadImage(attr(bl, 'embed') || attr(bl, 'id'), ex ? +attr(ex, 'cx') / 12700 : null);
+                  const dp = q.getElementsByTagNameNS('*', 'docPr')[0];
+                  const answer = dp && (attr(dp, 'descr') || '').startsWith('iu iu: hình đáp án · ');
+                  if (k) {
+                    const markup = `[HÌNH: ảnh ${k} trong file Word]`;
+                    raw(answer ? ' ' + markup : '\n' + markup + '\n');
+                  }
+                }
                 else raw('\n[HÌNH: hình vẽ trong file Word]\n');
               } else if (m === 'AlternateContent') {
                 const fb = [...q.children].find(x => x.localName === 'Choice') || [...q.children].find(x => x.localName === 'Fallback');
@@ -449,6 +459,9 @@ const DocImport = (() => {
         const t = (await para(el)).replace(/[ \t ]+/g, ' ').trim();
         for (const ln of t.split('\n')) lines.push(ln.trim());
       } else if (el.localName === 'tbl') {
+        const props = [...el.children].find(x => x.localName === 'tblPr');
+        const caption = props && [...props.children].find(x => x.localName === 'tblCaption');
+        const figureRow = caption && attr(caption, 'val') === 'iu iu: hàng hình';
         lines.push('');
         for (const tr of [...el.children].filter(x => x.localName === 'tr')) {
           const cells = [];
@@ -457,7 +470,10 @@ const DocImport = (() => {
             for (const pp of [...tc.children].filter(x => x.localName === 'p')) ps.push((await para(pp)).replace(/\s+/g, ' ').trim());
             cells.push(ps.filter(Boolean).join(' ').replace(/\|/g, '/'));
           }
-          lines.push('| ' + cells.join(' | ') + ' |');
+          if (figureRow) {
+            const items = cells.map(c => c.replace(/\[HÌNH:\s*([^\]]+)\]/, 'ẢNH: $1'));
+            lines.push('[HÀNG HÌNH: ' + items.join(' | ') + ']');
+          } else lines.push('| ' + cells.join(' | ') + ' |');
         }
         lines.push('');
       }
@@ -552,6 +568,9 @@ textarea{flex:1;border:0;resize:none;padding:14px 16px;font:14.5px/1.7 var(--ui)
 .ans4{padding-left:1.75cm;display:grid;grid-template-columns:4.25cm 4cm 4cm 1fr;text-align:left!important}
 .ans2{padding-left:1.75cm;display:grid;grid-template-columns:8.25cm 1fr;text-align:left!important}
 .ans1{padding-left:1.75cm;text-align:left!important}
+.ans-with-fig{align-items:baseline}
+.ans-figure{display:inline-block;vertical-align:baseline;line-height:1;cursor:pointer}
+.ans-figure svg,.ans-figure img{display:block}
 .al{font-weight:bold;color:var(--blue)}
 .lb{font-weight:bold}
 .unclear{background:#ffe9a8;outline:1px dashed var(--warn)}
@@ -559,6 +578,11 @@ textarea{flex:1;border:0;resize:none;padding:14px 16px;font:14.5px/1.7 var(--ui)
 .figok{cursor:pointer;line-height:1!important;padding-top:3pt;padding-bottom:3pt}
 .figok:hover svg,.figok:hover img{outline:2px dashed #e7b7bf;outline-offset:3px;border-radius:4px}
 .fig[data-key]{cursor:pointer}
+.fig-row{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);padding:3pt 0 3pt 1.75cm;margin:0}
+.fig-cell{display:flex;align-items:center;justify-content:center;gap:.3em;min-width:0;padding:0 5pt;text-align:center;cursor:pointer}
+.fig-cell.label-below{flex-direction:column;justify-content:flex-end}
+.fig-cell svg,.fig-cell img{display:block;max-width:100%;height:auto}
+.fig-cell .figbox{min-width:0;overflow-wrap:anywhere;padding:3pt}
 .figbox em{display:block;font-style:normal;font-size:8.5pt;color:#b0727e;margin-top:2px}
 .figbox.bad{border-color:var(--warn);color:var(--warn);background:#fff8ec}
 .figbox:hover{background:#fbeef0;transform:translateY(-1px);transition:.2s}
@@ -651,6 +675,7 @@ svg.vf{overflow:visible}
         <div class="empty" id="cropEmpty">Chưa có ảnh đề.<br>Bấm <b>Thêm ảnh đề</b>, hoặc chụp màn hình rồi <b>Ctrl+V</b> vào đây.</div></div>
       <div class="cropside">
         <div class="outprev"><img id="outImg" alt=""><span id="outHint">Kéo chuột khoanh vùng hình trên ảnh đề</span></div>
+        <button class="btn btn-soft" id="cTrace" hidden>Dò đường phổ từ ảnh</button>
         <label class="row"><input type="checkbox" id="optClean" checked> Làm sạch nền, tăng nét</label>
         <label class="col">Rộng trong Word: <b><span id="wcmV">8</span> cm</b><input type="range" id="wcm" min="2" max="16.75" step="0.25" value="8"></label>
       </div>
@@ -683,6 +708,9 @@ HD: <hướng dẫn của phần>
 Câu 1: <thân câu>            tự luận có điểm: Câu 1 (3,0 điểm): <thân câu>
 <dòng tiếp theo của câu>
 A. <đáp án>                  B., C., D. mỗi đáp án một dòng riêng
+A. [HÌNH-CT: <mã công thức>]  hình của đáp án nằm ngay sau nhãn hoặc chữ trên cùng dòng, kể cả khi ảnh gốc đặt hình bên dưới nhãn
+B. <chữ> [HÌNH: <mô tả>]    nếu hình trong đáp án cần cắt từ đề, giữ đúng nhãn của đáp án và đặt mã hình cuối dòng đó
+Ví dụ bốn đáp án có công thức cấu tạo thì viết bốn dòng A./B./C./D., mỗi dòng chứa đúng công thức của đáp án đó. Không dùng HÀNG HÌNH cho các lựa chọn.
 a) <nhận định>               mỗi ý một dòng
 1.1. <mục tự luận>           Bước 1: <bước thí nghiệm>
 PT: <phương trình>           mỗi phương trình đứng riêng một dòng PT:
@@ -691,16 +719,25 @@ PT: A -[đk 1]-> B -[đk 2]-> C   CHUỖI/SƠ ĐỒ PHẢN ỨNG cũng là PT: �
                              tên chất viết bằng chữ giữ nguyên chữ; sơ đồ phân nhánh thì tách mỗi nhánh một dòng PT:
 | tiêu đề 1 | tiêu đề 2 |    bảng: mỗi hàng một dòng, hàng đầu là tiêu đề, ô trống để trống
 
-HÌNH — đặt đúng chỗ hình xuất hiện trong câu, mỗi hình một dòng:
-[HÌNH-CT: <SMILES>]          công thức cấu tạo của MỘT chất; đọc đủ nguyên tử, bậc liên kết, nêm lập thể
+HÌNH — đặt đúng chỗ hình xuất hiện trong câu:
+[HÌNH-CT: <SMILES>]          công thức vẽ kiểu khung xương; đọc đủ nguyên tử, bậc liên kết, nêm lập thể
+[HÌNH-CT: CT: CH_3-CH{dưới:CH_3}-CH_2-CH_3]   công thức mạch viết rõ từng nhóm như CH_3, CH_2, CH, C. Giữ các nhóm, thứ tự liên kết và hướng nhánh giống hình gốc; dùng CT: thay cho SMILES khi đề vẽ theo kiểu này.
+Trong mã CT, chép mạch ngang từ trái sang phải theo vị trí trong hình. Dùng - cho nối đơn, = cho nối đôi, # cho nối ba. Gắn {trên:nhánh} hoặc {dưới:nhánh} ngay sau nhóm mang nhánh. Nhánh mặc định nối đơn, hoặc thêm = hay # ở đầu nhánh nếu đề vẽ nối đôi hay nối ba. Ví dụ CT: CH_3-C{trên:=O}-CH_3. Nếu một nhóm có hai nhánh, viết cả hai, ví dụ CT: CH_3-C{trên:CH_3}{dưới:CH_3}-CH_3. Với nhánh xiên, nhánh phân tiếp hoặc bố cục không biểu diễn đúng bằng mã CT, đặt một ô ẢNH để cắt hình gốc.
+[HÀNG HÌNH: <hình 1> | <hình 2> | ...]   một dòng cho MỖI HÀNG hình trong đề gốc. Đọc lần lượt từ trái sang phải, giữ đúng thứ tự và số hình từng hàng. Ví dụ gốc có 4 hình rồi 3 hình thì viết hai dòng HÀNG HÌNH, lần lượt chứa 4 và 3 mục.
+Mỗi mục HÀNG HÌNH là mã SMILES hoặc mã CT: của một cấu trúc, tùy cách vẽ trong đề. Nếu có số ở bên trái hình, đặt (n) trước mã với một dấu cách. Nếu số ở dưới hình, đặt (n) sau mã với một dấu cách. Nếu đề không đánh số thì để nguyên. Không gộp các hình giống nhau và không dùng dấu chấm để nối nhiều SMILES thành một hình.
+Với vòng benzene không có nhóm thế, giữ cách vẽ nhìn thấy: BENZENE-VÒNG cho lục giác có vòng tròn, BENZENE-KEKULE-H cho ba nối đôi có một H vẽ rõ, BENZENE-KEKULE cho ba nối đôi không vẽ H. Ví dụ:
+[HÀNG HÌNH: (1) BENZENE-VÒNG | (2) BENZENE-KEKULE-H | (3) BENZENE-KEKULE]
+Nếu không thể vẽ lại một hình đúng như đề, dùng ẢNH: <mô tả> cho đúng ô đó để người dùng cắt từ ảnh gốc. Nếu chỉ có thể giữ nguyên cả hàng, dùng [HÌNH: <mô tả cả hàng>] để cắt hàng một lần. Không đoán liên kết, nhóm thế hoặc số hình.
 [ĐỒ THỊ: x: <tên trục x> | y: <tên trục y> | <tên đường>: (x; y) (x; y) ... | kiểu: đường]
                              kiểu là đường, điểm, đường+điểm, cong hoặc cột; nhiều đường thì thêm nhiều đoạn "<tên>: (...)"
 [PHỔ MS: (m/z; cường độ) (m/z; cường độ) ...]
-[PHỔ IR: 3300 O–H; 1715 C=O; ...]   số sóng và nhãn của từng đỉnh đề ghi
+[PHỔ IR: ẢNH GỐC | <mô tả đủ để tìm vùng phổ>]   dùng khi phổ trong đề là ảnh hoặc PDF có đường cong, kể cả khi đọc được vài đỉnh ghi nhãn. Giữ toàn bộ đường phổ, đường chồng, trục, nhãn, và cấu trúc in bên trong vùng phổ bằng cách cắt một lần.
+[PHỔ IR: dữ liệu: (4000; 98) (3995; 97) ... | trục x: (4000; 400) | trục y: (0; 100) | nhãn: (3300; 15) O–H]   chỉ dùng khi có dữ liệu đo dạng số. Mỗi cặp là (số sóng; tung độ). Chép các điểm theo dữ liệu gốc, không suy ra cả đường từ vài đỉnh. Nếu có nhiều đường, dùng các đoạn "đường <tên>: (x; y) ...". Có thể thêm "x: <tên trục x>", "y: <tên trục y>" và lặp lại đoạn "nhãn:".
 [HÌNH: <loại hình> | <mô tả ngắn và các nhãn trong hình>]   mọi hình còn lại: dụng cụ, sơ đồ, mắt xích polymer, công thức chiếu, ký hiệu...
-Chỉ dùng ĐỒ THỊ/PHỔ khi đọc được số liệu rõ; không đọc được thì dùng [HÌNH: ...]. Không tự bịa số liệu.
+Chỉ vẽ lại đồ thị hoặc phổ khi có đủ số liệu. Với phổ IR dạng ảnh, dùng mã ẢNH GỐC kể cả ảnh có nhãn rõ. Không tự bịa số liệu.
 
 KÝ HIỆU TRONG DÒNG:
+Phân số xếp tử trên mẫu: \\frac{tử số}{mẫu số}. Ví dụ \\frac{1}{2}, \\frac{x+1}{x-2}, \\frac{\\frac{1}{2}+x}{3}. Luôn giữ đủ hai cặp ngoặc nhọn. Giữ dấu / khi nó thuộc đơn vị hoặc ký hiệu như g/mol, m/z, Zn^{2+}/Zn.
 Chỉ số dưới: H_2SO_4, C_6H_{12}O_6        Chỉ số trên: Fe^{3+}, cm^{-1}, 10^{-3}
 Độ: 70^oC, t^o (dùng chữ o, không dùng ° hay số 0)
 Ion có cả dưới và trên: SO_4^{2-}, NH_4^+, Cr_2O_7^{2-}       Hạt nhân: ^{235}_{92}U
@@ -714,7 +751,7 @@ Cuối khối code, sau một dòng ---, liệt kê ngắn các vị trí [KHÔN
 /* ================= ĐỀ MẪU ================= */
 const SAMPLE = `Cho nguyên tử khối: H = 1; C = 12; O = 16; Ca = 40.
 PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn
-HD: Thí sinh trả lời từ câu 1 đến câu 3. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
+HD: Thí sinh trả lời từ câu 1 đến câu 4. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
 Câu 1: Chất nào sau đây là chất điện li mạnh?
 A. CH_3COOH
 B. NaCl
@@ -732,6 +769,13 @@ A. 29.
 B. 31.
 C. 45.
 D. 46.
+Câu 4: Cho các công thức:
+[HÀNG HÌNH: (1) BENZENE-VÒNG | (2) BENZENE-KEKULE-H | (3) BENZENE-KEKULE]
+Cấu tạo nào là của benzene?
+A. (1) và (2).
+B. (1) và (3).
+C. (2) và (3).
+D. (1); (2) và (3).
 PHẦN II. Câu trắc nghiệm đúng sai
 HD: Thí sinh trả lời câu 1. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.
 Câu 1: Cho cân bằng hoá học sau trong bình kín:
@@ -755,12 +799,13 @@ Kết quả chuẩn độ được ghi trong bảng sau:
 Tính hàm lượng CaCO_3 trong mẫu. *(Biết các tạp chất không phản ứng với HCl.)*
 [HÌNH: dụng cụ | bộ điều chế ethylene: bình cầu, đèn cồn, bình đựng dung dịch Y, ống nghiệm nước Br_2]`;
 
-/* ================= LÕI CÔNG THỨC (theo iu iu: row/run/script/arrow) ================= */
+/* ================= LÕI CÔNG THỨC ================= */
 const VF = {
   run:(text,role)=>({type:"run",role:role||"chemistry",text}),
   row:(children)=>({type:"row",children}),
   script:(base,sup,sub,variant)=>({type:"script",variant:variant||0,children:[base,sup||VF.row([]),sub||VF.row([])]}),
   arrow:(variant,above,below)=>({type:"arrow",variant,length:2.4,children:[above||VF.row([]),below||VF.row([])]}),
+  fraction:(num,den)=>({type:"fraction",children:[num,den]}),
   doc:(root)=>({format:"VietFormula",version:2,font:"Times New Roman",sizePt:12,bold:false,root:root.type==="row"?root:VF.row([root])})
 };
 const mctx=document.createElement("canvas").getContext("2d");
@@ -787,6 +832,16 @@ function lay(n,pt){
       return {w:sw+b.w,asc,desc,ia,id,svg:(x,y)=>su.svg(x+sw-su.w-pt*.03,y-up)+sb.svg(x+sw-sb.w-pt*.03,y+dn)+b.svg(x+sw,y)};
     }
     return {w:b.w+sw,asc,desc,ia,id,svg:(x,y)=>b.svg(x,y)+su.svg(x+b.w+pt*.02,y-up)+sb.svg(x+b.w+pt*.02,y+dn)};
+  }
+  if(n.type==="fraction"){
+    const [num,den]=n.children.map(c=>lay(c,pt*.8));
+    const w=Math.max(num.w,den.w)+pt*.24,bar=pt*.05,axis=pt*.24,gap=pt*.10+bar/2;
+    const top=axis+gap+num.desc,bottom=-axis+gap+den.asc;
+    const asc=top+num.asc,desc=bottom+den.desc;
+    return {w,asc,desc,ia:asc,id:desc,svg:(x,y)=>
+      num.svg(x+(w-num.w)/2,y-top)
+      +`<line x1="${x}" y1="${y-axis}" x2="${x+w}" y2="${y-axis}" stroke="#000" stroke-width="${bar}"/>`
+      +den.svg(x+(w-den.w)/2,y+bottom)};
   }
   if(n.type==="arrow"){ // kiểu đã duyệt (giống MathType): thân 0,06 em, đầu khối liền, ngạnh 40°, nhãn 62%, cách thân 0,24 em
     const em=pt,lp=pt*.62,ab=lay(n.children[0],lp),bl=lay(n.children[1],lp),hasUp=ab.w>0,hasDn=bl.w>0;
@@ -822,9 +877,116 @@ function vfSVG(doc){
 }
 
 /* ================= CÔNG THỨC CẤU TẠO (OpenChemLib) ================= */
-const ctCache={};
+const ctCache=Object.create(null);
+function condensedPath(text,branches=true){
+  const groups=[];
+  const group=/(?:[A-Z][a-z]?(?:_\{\d+\}|_?\d+)?)+/y;
+  const branch=/^\{(trên|dưới):([-=#]?)([^{}]+)\}/i;
+  const shorthand=/^\(([^(){}]+)\)/;
+  let i=0,bond="";
+  while(i<text.length){
+    group.lastIndex=i;
+    const match=group.exec(text);
+    if(!match)return null;
+    const item={label:match[0],bond,above:null,below:null};
+    i=group.lastIndex;
+    while(branches&&(text[i]==="{"||text[i]==="(")){
+      const explicit=text.slice(i).match(branch);
+      const simple=explicit?null:text.slice(i).match(shorthand);
+      if(!explicit&&!simple)return null;
+      const side=explicit?(explicit[1].toLowerCase()==="trên"?"above":"below"):(item.below?"above":"below");
+      const path=condensedPath(explicit?explicit[3]:simple[1],false);
+      if(item[side]||!path)return null;
+      item[side]={path,bond:explicit?.[2]||"-"};
+      i+=(explicit||simple)[0].length;
+    }
+    groups.push(item);
+    if(i===text.length)return groups;
+    bond=text[i++];
+    if(!"-=#".includes(bond)||i===text.length)return null;
+  }
+  return null;
+}
+function condensedSVG(text){
+  const normalized=text.replace(/\s/g,"").replace(/[‐‑–—−]/g,"-").replace(/═/g,"=").replace(/≡/g,"#")
+    .replace(/[₀-₉]/g,c=>String(c.charCodeAt(0)-0x2080));
+  const main=condensedPath(normalized);
+  if(!main)return null;
+  const pt=12,axis=3,gap=14,level=26,pad=3;
+  const label=text=>lay(textToVF(text.replace(/([A-Za-z])(?=\d)/g,"$1_")),pt);
+  const line=(x1,y1,x2,y2,bond)=>{
+    const offsets=bond==="#"?[-2.1,0,2.1]:bond==="="?[-1.15,1.15]:[0];
+    return offsets.map(d=>{
+      const dx=x1===x2?d:0,dy=y1===y2?d:0;
+      return `<line x1="${x1+dx}" y1="${y1+dy}" x2="${x2+dx}" y2="${y2+dy}"/>`;
+    }).join("");
+  };
+  const groupLayout=item=>{
+    const box=label(item.label),atom=item.label.match(/^(H(?:_\{\d+\}|_?\d+)?)(?=[A-Z])/);
+    const head=atom?atom[0].length:0;
+    const symbol=item.label.slice(head).match(/^[A-Z][a-z]?/)[0];
+    const anchor=(head?label(item.label.slice(0,head)).w:0)+label(symbol).w/2;
+    return {...item,box,anchor};
+  };
+  const branchLayout=branch=>{
+    if(!branch)return null;
+    const parts=branch.path.map(groupLayout);
+    const left=parts[0].anchor;
+    const width=parts.reduce((w,p)=>w+p.box.w,0)+gap*(parts.length-1);
+    return {...branch,parts,left,right:width-left};
+  };
+  const row=main.map(groupLayout);
+  let x=0,minX=0,maxX=0,minY=0,maxY=0,svg="";
+  const lastRight={above:-Infinity,below:-Infinity};
+  for(let i=0;i<row.length;i++){
+    const item=row[i],prev=row[i-1],branches={above:branchLayout(item.above),below:branchLayout(item.below)};
+    x=prev?prev.x+prev.box.w-prev.anchor+gap+item.anchor:item.anchor;
+    for(const side of ["above","below"]){
+      const part=branches[side];
+      if(part)x=Math.max(x,lastRight[side]+part.left+5);
+    }
+    item.x=x;
+    const left=x-item.anchor,right=left+item.box.w;
+    if(prev)svg+=line(prev.x+prev.box.w-prev.anchor+2,-axis,left-2,-axis,item.bond);
+    svg+=item.box.svg(left,0);
+    maxX=Math.max(maxX,right);minY=Math.min(minY,-item.box.asc);maxY=Math.max(maxY,item.box.desc);
+    for(const side of ["above","below"]){
+      const branch=branches[side];
+      if(!branch)continue;
+      const above=side==="above",y=above?-level:level,first=branch.parts[0].box;
+      svg+=line(x,above?-item.box.asc-2:item.box.desc+2,x,above?y+first.desc+2:y-first.asc-2,branch.bond);
+      let bx=x-branch.left;
+      for(const part of branch.parts){
+        if(part.bond)svg+=line(bx-gap+2,y-axis,bx-2,y-axis,part.bond);
+        svg+=part.box.svg(bx,y);bx+=part.box.w+gap;
+        minY=Math.min(minY,y-part.box.asc);maxY=Math.max(maxY,y+part.box.desc);
+      }
+      lastRight[side]=x+branch.right;
+      minX=Math.min(minX,x-branch.left);maxX=Math.max(maxX,lastRight[side]);
+    }
+  }
+  const width=maxX-minX+2*pad,height=maxY-minY+2*pad,scale=Math.min(1,470/width);
+  const W=width*scale,H=height*scale;
+  return {W,H,svg:`<svg xmlns="http://www.w3.org/2000/svg" width="${W}pt" height="${H}pt" viewBox="${minX-pad} ${minY-pad} ${width} ${height}" role="img" aria-label="${esc(text)}" font-family="Times New Roman, Times, serif"><style>line{stroke:#000;stroke-width:.85;stroke-linecap:round}</style>${svg}</svg>`};
+}
+function benzeneSVG(style){
+  const points=[[29,20],[47,30],[47,50],[29,60],[11,50],[11,30]];
+  const withH=style==="BENZENE-KEKULE-H";
+  const W=58,H=68;
+  const marks=style==="BENZENE-VÒNG"
+    ? '<circle cx="29" cy="40" r="9"/>'
+    : withH
+      ? '<path d="M27 24L15 31 M43 32V48 M27 56L15 49 M29 20V6"/><text x="29" y="4" text-anchor="middle" fill="black" stroke="none" font-family="Arial" font-size="8">H</text>'
+      : '<path d="M30 24L43 31 M15 32V48 M30 56L43 49"/>';
+  return {W,H,svg:`<svg xmlns="http://www.w3.org/2000/svg" width="${W}pt" height="${H}pt" viewBox="0 -4 ${W} ${H}" role="img" aria-label="${style}"><g fill="none" stroke="black" stroke-width=".85" stroke-linecap="round" stroke-linejoin="round"><polygon points="${points.join(" ")}"/>${marks}</g></svg>`};
+}
 function ctSVG(smiles){
   smiles=smiles.trim();if(ctCache[smiles]!==undefined)return ctCache[smiles];
+  const condensed=smiles.match(/^CT\s*:\s*(.*)$/i);
+  if(condensed||/_(?:\d|\{\d)|[₀-₉]|(?:^|[A-Z])H\d+(?=[\s()=#≡\-–—]|$)/.test(smiles)){
+    return ctCache[smiles]=condensedSVG(condensed?condensed[1]:smiles);
+  }
+  if(/^(?:BENZENE-VÒNG|BENZENE-KEKULE(?:-H)?)$/i.test(smiles))return ctCache[smiles]=benzeneSVG(smiles.toUpperCase());
   let r=null;
   try{if(typeof OCL!=="undefined"){const m=OCL.Molecule.fromSmiles(smiles);m.inventCoordinates();
     const n=m.getAllAtoms();if(!n)throw new Error("rỗng");
@@ -849,7 +1011,7 @@ const fmtVN=v=>{const r=Math.abs(v)<1e-9?0:+v.toPrecision(6);return String(r).re
 function niceTicks(a,b,n){const span=b-a||1,raw=span/(n||5),mag=Math.pow(10,Math.floor(Math.log10(raw))),f=raw/mag;
   const st=(f<1.5?1:f<3?2:f<7?5:10)*mag;const out=[];for(let v=Math.ceil(a/st-1e-9)*st;v<=b+1e-9;v+=st)out.push(+v.toFixed(10));return {ticks:out,step:st}}
 function richSVG(str,x,y,pt,anchor,extra=""){ // chữ có chỉ số trong SVG
-  const pcs=inline(str,true).filter(p=>p.k==="t");let w=0;pcs.forEach(p=>w+=textW(p.s,p.va?pt*.7:pt,p.i,p.b));
+  const pcs=inline(str,true,false).filter(p=>p.k==="t");let w=0;pcs.forEach(p=>w+=textW(p.s,p.va?pt*.7:pt,p.i,p.b));
   let sx=anchor==="middle"?x-w/2:anchor==="end"?x-w:x,o="",cur=0;
   for(const p of pcs){const sh=p.va==="sub"?pt*.25:p.va==="sup"?-pt*.38:0,dy=sh-cur;cur=sh;
     o+=`<tspan${dy?` dy="${dy.toFixed(2)}"`:""} font-size="${(p.va?pt*.7:pt).toFixed(2)}"${p.i?' font-style="italic"':""}${p.b?' font-weight="bold"':""}>${esc(p.s)}</tspan>`}
@@ -881,25 +1043,62 @@ function plotSVG(spec){
         else o+=`<polyline points="${pts.map(p=>X(p[0]).toFixed(2)+","+Y(p[1]).toFixed(2)).join(" ")}" fill="none" stroke="#000" stroke-width="1" stroke-linejoin="round"${da?` stroke-dasharray="${da}"`:""}/>`}
       if(kind==="điểm"||kind==="đường+điểm")pts.forEach(p=>o+=si%2?`<rect x="${(X(p[0])-2).toFixed(2)}" y="${(Y(p[1])-2).toFixed(2)}" width="4" height="4" fill="#fff" stroke="#000" stroke-width=".8"/>`:`<circle cx="${X(p[0]).toFixed(2)}" cy="${Y(p[1]).toFixed(2)}" r="2" fill="#000"/>`)}});
   (spec.notes||[]).forEach(n=>o+=richSVG(n.text,X(n.x),Y(n.y)+(n.dy||0),8.5,"middle",'fill="#000"'));
+  if(spec.title)o+=richSVG(spec.title,ml+pw/2,12,ts,"middle",'fill="#000"');
   const named=spec.series.filter(s=>s.name);
-  if(named.length>1||(named.length===1&&spec.series.length>1)){let ly=mt+4;named.forEach(s=>{const si=spec.series.indexOf(s),da=dashes[si%4];
+  if(named.length>1||(named.length===1&&spec.series.length>1)){let ly=spec.legendTop?2:mt+4;named.forEach(s=>{const si=spec.series.indexOf(s),da=dashes[si%4];
     o+=`<line x1="${ml+pw-70}" y1="${ly+3}" x2="${ml+pw-52}" y2="${ly+3}" stroke="#000" stroke-width="1"${da?` stroke-dasharray="${da}"`:""}/>`+richSVG(s.name,ml+pw-48,ly+6,8.5,"start",'fill="#000"');ly+=12})}
   return {svg:`<svg xmlns="http://www.w3.org/2000/svg" width="${W}pt" height="${H}pt" viewBox="0 0 ${W} ${H}" font-family="Times New Roman, Times, serif">${o}</svg>`,W,H}}
 function smoothPath(P){if(P.length<3)return "M"+P.map(p=>p.join(" ")).join(" L");let d=`M${P[0][0].toFixed(2)} ${P[0][1].toFixed(2)}`;
   for(let i=0;i<P.length-1;i++){const p0=P[i-1]||P[i],p1=P[i],p2=P[i+1],p3=P[i+2]||p2;
     d+=` C${(p1[0]+(p2[0]-p0[0])/6).toFixed(2)} ${(p1[1]+(p2[1]-p0[1])/6).toFixed(2)} ${(p2[0]-(p3[0]-p1[0])/6).toFixed(2)} ${(p2[1]-(p3[1]-p1[1])/6).toFixed(2)} ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`}return d}
 function parsePts(t){const pts=[];t.replace(/\(\s*([-−–]?[\d.,]+)\s*;\s*([-−–]?[\d.,]+)\s*\)/g,(m,a,b)=>{pts.push([numVN(a),numVN(b)])});return pts}
+const irOriginal=text=>/^ẢNH GỐC(?:\s*\||$)/i.test(text);
+function irDataSpec(segs,xl,yl){
+  const series=[],notes=[];
+  let xRange,yRange;
+  for(const segment of segs){
+    const field=segment.match(/^([^:]+):\s*(.*)$/);
+    if(!field)return null;
+    const key=field[1].trim().toLowerCase(),value=field[2];
+    if(key==="x"){xl=value;continue}
+    if(key==="y"){yl=value;continue}
+    const points=parsePts(value);
+    if(points.some(p=>p.some(v=>!Number.isFinite(v))))return null;
+    if(key==="trục x"||key==="trục y"){
+      if(points.length!==1||points[0][0]===points[0][1])return null;
+      if(key==="trục x")xRange=points[0];else yRange=points[0];
+    }else if(key==="nhãn"){
+      if(points.length!==1)return null;
+      const lab=value.replace(/^\([^)]*\)\s*/,"").trim();
+      if(lab)notes.push({x:points[0][0],y:points[0][1],text:lab,dy:-4});
+    }else if(key==="dữ liệu"||key.startsWith("đường ")){
+      if(points.length<2)return null;
+      series.push({name:key==="dữ liệu"?"":field[1].trim().slice(6).trim(),pts:points});
+    }else return null;
+  }
+  if(!series.length)return null;
+  const all=series.flatMap(s=>s.pts);
+  const xrev=!xRange||xRange[0]>xRange[1];
+  const [xmin,xmax]=xRange?[...xRange].sort((a,b)=>a-b):[Math.min(...all.map(p=>p[0])),Math.max(...all.map(p=>p[0]))];
+  const [ymin,ymax]=yRange?[...yRange].sort((a,b)=>a-b):/truyền qua/i.test(yl)?[0,100]:[undefined,undefined];
+  if(xmin===xmax||all.some(([x,y])=>x<xmin||x>xmax||(ymin!==undefined&&(y<ymin||y>ymax))))return null;
+  series.forEach(s=>s.pts.sort((a,b)=>xrev?b[0]-a[0]:a[0]-b[0]));
+  const legendTop=series.length>1,legendHeight=legendTop?series.filter(s=>s.name).length*12:0;
+  return {xl,yl,series,xrev,xmin,xmax,ymin,ymax,notes,legendTop,mt:14+legendHeight,W:380,H:225+legendHeight};
+}
 function graphSpec(kind,text){
   const segs=text.split("|").map(x=>x.trim()).filter(Boolean);
   if(kind==="ms"){let xl="m/z",yl="Cường độ tương đối (%)",pts=[];segs.forEach(g=>{let m;if(m=g.match(/^x\s*:\s*(.*)$/i))xl=m[1];else if(m=g.match(/^y\s*:\s*(.*)$/i))yl=m[1];else pts.push(...parsePts(g))});
     if(!pts.length)return null;const xs=pts.map(p=>p[0]),pad=Math.max(1,(Math.max(...xs)-Math.min(...xs))*.08);
     return {xl,yl,kind:"que",series:[{pts}],xmin:Math.floor(Math.min(...xs)-pad),xmax:Math.ceil(Math.max(...xs)+pad),ymin:0,ymax:100,mt:18,valueLabels:p=>fmtVN(p[0])}}
   if(kind==="ir"){let xl="Số sóng (cm^{-1})",yl="Độ truyền qua (%)",peaks=[];
+    if(irOriginal(text))return null;
+    if(segs.some(g=>/^(?:dữ liệu\s*:|đường\s+[^:]+:)/i.test(g)))return irDataSpec(segs,xl,yl);
     segs.join(";").split(";").forEach(g=>{g=g.trim();let m;if(m=g.match(/^x\s*:\s*(.*)$/i))xl=m[1];else if(m=g.match(/^y\s*:\s*(.*)$/i))yl=m[1];
       else if(m=g.match(/^(\d{3,4})\s*(.*)$/)){const lab=m[2].trim();const broad=/O\s*[–\-]\s*H|N\s*[–\-]\s*H|rộng/i.test(lab)&&+m[1]>2500;peaks.push({x:+m[1],lab:lab.replace(/\(?rộng\)?/i,"").trim(),w:broad?180:22,d:broad?55:68})}});
     if(!peaks.length)return null;const pts=[];
     for(let x=4000;x>=400;x-=6){let t=94;peaks.forEach(p=>{t-=p.d*Math.exp(-Math.pow((x-p.x)/p.w,2))});pts.push([x,Math.max(4,t)])}
-    return {xl,yl,series:[{pts}],xrev:true,xmin:400,xmax:4000,ymin:0,ymax:100,W:330,smooth:false,
+    return {xl,yl,series:[{pts}],xrev:true,xmin:400,xmax:4000,ymin:0,ymax:100,W:330,mt:22,title:"Phổ IR minh họa",smooth:false,
       notes:peaks.filter(p=>p.lab).map(p=>({x:p.x,y:Math.max(4,94-p.d)-10,text:p.lab}))}}
   // đồ thị số liệu chung
   let xl="",yl="",kindAll="đường",series=[],sm=false;
@@ -911,6 +1110,7 @@ function graphSpec(kind,text){
   series.forEach(s=>{if(kindAll!=="cột"&&kindAll!=="que")s.pts.sort((a,b)=>a[0]-b[0])});
   return {xl,yl,kind:kindAll,series,smooth:sm}}
 const plotCache={};
+const needsFigureData=b=>b.kind!=="hinh"&&!(b.kind==="ir"&&irOriginal(b.text));
 function figureOf(b){ // trả về {svg,W,H} hoặc {png,W,H} hoặc null
   const key=b.key;if(figStore[key])return figStore[key];
   if(b.kind==="ct")return ctSVG(b.text);
@@ -941,7 +1141,38 @@ const ARROWS=[ // [regex, variant]
   [/^<=\[([^\]]*)\]=>/,3],[/^-\[([^\]]*)\]->/,0],[/^<-\[([^\]]*)\]-/,1],
   [/^<=>/,3],[/^<-->/,2],[/^-->/,0],[/^<--/,1],[/^→/,0],[/^⇌/,3]
 ];
-function inline(s,inArrow){
+function readFraction(s,i){
+  const endOf=(start,open,close)=>{
+    let depth=0;
+    for(let j=start;j<s.length;j++){
+      if(s[j]===open)depth++;
+      if(s[j]===close&&--depth===0)return j;
+    }
+    return -1;
+  };
+  const twoGroups=(start,open,close,separator)=>{
+    const a=endOf(start,open,close);
+    if(a<0)return null;
+    const between=s.slice(a+1).match(separator);
+    if(!between)return null;
+    const next=a+1+between[0].length,b=endOf(next,open,close);
+    if(b<0)return null;
+    const num=s.slice(start+1,a).trim(),den=s.slice(next+1,b).trim();
+    return num&&den?[num,den,b+1]:null;
+  };
+  const rest=s.slice(i);
+  if(s[i]==="\\"){
+    const cmd=rest.match(/^\\[dt]?frac\s*(?=\{)/);
+    return cmd?twoGroups(i+cmd[0].length,"{","}",/^\s*(?=\{)/):null;
+  }
+  if(s[i]==="(")return twoGroups(i,"(",")",/^\s*[/⁄]\s*(?=\()/);
+  if(/[\p{L}\p{N}_^.,/⁄]/u.test(s[i-1]||""))return null;
+  const simple=rest.match(/^(\d+(?:[.,]\d+)?)\s*[/⁄]\s*(\d+(?:[.,]\d+)?)/);
+  if(!simple)return null;
+  const end=i+simple[0].length;
+  return /[\p{L}\p{N}_^/⁄]/u.test(s[end]||"")?null:[simple[1],simple[2],end];
+}
+function inline(s,inArrow,fractions=true){
   const out=[];let buf="",bold=false,ital=false;
   const flush=()=>{if(buf){out.push({k:"t",s:buf,b:bold,i:ital});buf=""}};
   let i=0;
@@ -950,6 +1181,13 @@ function inline(s,inArrow){
     if(rest.startsWith("**")){flush();bold=!bold;i+=2;continue}
     if(s[i]==="*"&&!inArrow){flush();ital=!ital;i++;continue}
     if(rest.startsWith("[KHÔNG ĐỌC RÕ]")){flush();out.push({k:"t",s:"[KHÔNG ĐỌC RÕ]",b:bold,i:ital,unclear:true});i+=14;continue}
+    if(fractions&&/[\\(0-9]/.test(s[i])){
+      const frac=readFraction(s,i);
+      if(frac){
+        const [num,den,end]=frac;
+        flush();out.push({k:"f",doc:VF.doc(VF.fraction(textToVF(num),textToVF(den)))});i=end;continue;
+      }
+    }
     if(!inArrow){let hit=null;for(const [re,v] of ARROWS){const m=rest.match(re);if(m){hit=[m,v];break}}
       if(hit){flush();const [m,v]=hit;let up="",dn="";if(m[1]!==undefined){const k=m[1].split("|");up=k[0]||"";dn=k[1]||""}
         out.push({k:"f",doc:VF.doc(VF.arrow(v,up.trim()?textToVF(up.trim()):null,dn.trim()?textToVF(dn.trim()):null))});i+=m[0].length;continue}}
@@ -959,7 +1197,7 @@ function inline(s,inArrow){
       if(b2){[g2,k]=grp(s,j+1)}
       g1=g1.replace(/-/g,"–").replace(/–/g,"−");g2=g2.replace(/-/g,"–").replace(/–/g,"−");
       const sub=a==="_"?g1:g2,sup=a==="^"?g1:g2;
-      const nested=/[_^]/.test(g1+g2);
+      const nested=/[_^]|\\[dt]?frac\s*\{/.test(g1+g2);
       if((b2||nested)&&!inArrow){ // chỉ số xếp chồng → công thức iu iu
         // bên trái (hạt nhân) nếu ngay sau là chữ cái và trước là khoảng trắng/đầu
         const before=buf.match(/[A-Za-z)\]]$/);
@@ -990,7 +1228,27 @@ function inline(s,inArrow){
 
 /* ================= ĐỌC CẤU TRÚC ĐỀ ================= */
 function parse(src){
-  const figSeen={};
+  const figSeen=Object.create(null);
+  const figure=(kind,text,scope="")=>{
+    const base=scope+kind+":"+text;
+    figSeen[base]=(figSeen[base]||0)+1;
+    return {type:"fig",kind,text,key:base+"#"+figSeen[base]};
+  };
+  const figureKinds={"HÌNH-CT":"ct","HÌNH":"hinh","ĐỒ THỊ":"plot","PHỔ MS":"ms","PHỔ IR":"ir"};
+  const answerItem=(line)=>{
+    const m=line.match(/\s*\[(HÌNH-CT|HÌNH|ĐỒ THỊ|PHỔ MS|PHỔ IR)\s*:\s*(.*)\]$/i);
+    return m?{text:line.slice(0,m.index).trim(),figure:figure(figureKinds[m[1].toUpperCase()],m[2].trim(),"answer:")}:{text:line};
+  };
+  const splitAnswers=line=>{
+    const parts=[];let depth=0,start=0;
+    for(const token of line.matchAll(/\[|\]|\s+(?=[B-D][.)](?:\s|$))/g)){
+      if(token[0]==="[")depth++;
+      else if(token[0]==="]")depth=Math.max(0,depth-1);
+      else if(depth===0){parts.push(line.slice(start,token.index));start=token.index+token[0].length}
+    }
+    parts.push(line.slice(start));
+    return parts.map(t=>answerItem(t.replace(/^[A-D][.)](?:\s+|$)/,"")));
+  };
   const lines=src.replace(/\r/g,"").split("\n");const blocks=[];let inQ=false,essay=false,table=null,afterTable=false;
   const push=b=>{if(afterTable){b.after=true;afterTable=false}blocks.push(b)};
   for(let raw of lines){
@@ -1004,13 +1262,33 @@ function parse(src){
     if(m=line.match(/^HD:\s*(.*)$/)){push({type:"guide",text:m[1]});continue}
     if(m=line.match(/^Câu\s+(\d+)\s*(\([^)]*điểm\))?\s*[:.]\s*(\([^)]*điểm\))?\s*(.*)$/)){
       inQ=true;essay=!!(m[2]||m[3]);push({type:"q",n:m[1],pts:m[2]||m[3]||"",text:m[4]});continue}
-    if(inQ&&(m=line.match(/^A[.)]\s+(.*)$/))){
-      const parts=("A. "+m[1]).split(/\s+(?=[B-D][.)]\s)/);const ans=parts.map(p=>p.replace(/^[A-D][.)]\s*/,""));
-      push({type:"ans",items:ans});continue}
-    if(inQ&&(m=line.match(/^([B-D])[.)]\s+(.*)$/))){const last=blocks[blocks.length-1];if(last&&last.type==="ans"){last.items.push(m[2]);continue}}
+    if(inQ&&/^A[.)](?:\s|$)/.test(line)){push({type:"ans",items:splitAnswers(line)});continue}
+    const last=blocks[blocks.length-1];
+    if(inQ&&last?.type==="ans"&&/^[B-D][.)](?:\s|$)/.test(line)){
+      last.items.push(...splitAnswers(line));continue;
+    }
     if(m=line.match(/^PT:\s*(.*)$/)){push({type:"eq",text:m[1]});continue}
-    if(m=line.match(/^\[(HÌNH-CT|HÌNH|ĐỒ THỊ|PHỔ MS|PHỔ IR)\s*:?\s*(.*)\]$/i)){const K={"HÌNH-CT":"ct","HÌNH":"hinh","ĐỒ THỊ":"plot","PHỔ MS":"ms","PHỔ IR":"ir"}[m[1].toUpperCase()];
-      const base=K+":"+m[2].trim();figSeen[base]=(figSeen[base]||0)+1;push({type:"fig",kind:K,ct:K==="ct",text:m[2].trim(),key:base+"#"+figSeen[base]});continue}
+    if(m=line.match(/^\[HÀNG HÌNH\s*:\s*(.+)\]$/i)){
+      const items=m[1].split("|").map(t=>{
+        t=t.trim();
+        const prefix=t.match(/^(\(\d+\))\s+/);
+        const suffix=prefix?null:t.match(/\s+(\(\d+\))$/);
+        const text=prefix?t.slice(prefix[0].length):suffix?t.slice(0,-suffix[0].length):t;
+        const image=text.match(/^ẢNH:\s*(.*)$/i);
+        return {...figure(image?"hinh":"ct",image?image[1]:text,"row:"),label:(prefix||suffix)?.[1]||"",below:!!suffix};
+      });
+      if(last?.type==="ans"&&last.items.length===items.length&&last.items.every(t=>!t.text&&!t.figure)){
+        last.items.forEach((t,i)=>{t.figure=items[i]});continue;
+      }
+      push({type:"figRow",items});continue;
+    }
+    if(m=line.match(/^\[(HÌNH-CT|HÌNH|ĐỒ THỊ|PHỔ MS|PHỔ IR)\s*:?\s*(.*)\]$/i)){
+      const kind=figureKinds[m[1].toUpperCase()],text=m[2].trim();
+      const empty=last?.type==="ans"&&last.items.find(t=>!t.text&&!t.figure);
+      if(empty)empty.figure=figure(kind,text,"answer:");
+      else push(figure(kind,text));
+      continue;
+    }
     if(inQ&&(m=line.match(/^([a-e]\))\s+(.*)$/))){push({type:"lab",label:m[1],text:m[2]});continue}
     if(inQ&&(m=line.match(/^((?:Bước|Tác động)\s+\d+\s*[:.])\s*(.*)$/))){push({type:"lab",label:m[1],text:m[2]});continue}
     if(inQ&&(m=line.match(/^(\d+(?:\.\d+)*\.)\s+(.*)$/))){push({type:"lab",label:m[1],text:m[2]});continue}
@@ -1021,10 +1299,33 @@ function parse(src){
 
 /* ================= ĐO ĐỘ RỘNG ĐÁP ÁN ================= */
 const CM=pt=>pt/72*2.54;
+const FIGURE_ROW_CM=16.75;
+function figureRowCell(b,cols){
+  const f=figureOf(b);
+  if(!f)return null;
+  const labelWidth=b.label&&!b.below?textW(b.label+" ",12,false,false)+2:0;
+  const available=FIGURE_ROW_CM/cols*72/2.54-10-labelWidth;
+  const scale=Math.min(1,Math.max(1,available)/f.W);
+  return {...f,W:f.W*scale,H:f.H*scale};
+}
 function piecesW(pcs){let w=0;for(const p of pcs){if(p.k==="f"){w+=vfSVG(p.doc).W}else w+=textW(p.s,p.va?8:12,p.i,p.b)}return w}
+function answerFigure(item){
+  if(!item.figure)return null;
+  const f=figureOf(item.figure);
+  if(!f)return null;
+  const limit=FIGURE_ROW_CM*72/2.54-textW("A. ",12,false,true)-4;
+  const scale=Math.min(1,limit/f.W);
+  return {...f,W:f.W*scale,H:f.H*scale};
+}
+const answerPlaceholder=fig=>`[HÌNH: ${fig.text||"chưa đọc được"}]`;
 function ansLayout(items){
-  const ws=items.map(t=>CM(textW("A. ",12,false,true)+piecesW(inline(t))));
   if(items.length!==4)return 1;
+  const ws=items.map(item=>{
+    const base=textW("A. ",12,false,true)+piecesW(inline(item.text));
+    if(!item.figure)return CM(base);
+    const f=answerFigure(item);
+    return CM(base+(item.text?4:0)+(f?f.W:textW(answerPlaceholder(item.figure),12,false,false)));
+  });
   if(ws[0]<=4.0&&ws[1]<=3.75&&ws[2]<=3.75&&ws[3]<=4.4)return 4;
   if(ws[0]<=7.95&&ws[2]<=7.95&&ws[1]<=8.4&&ws[3]<=8.4)return 2;
   return 1;
@@ -1034,11 +1335,10 @@ function ansLayout(items){
 function htmlPieces(pcs){return pcs.map(p=>{
   if(p.k==="f"){const r=vfSVG(p.doc);return r.svg.replace("<svg ",`<svg style="vertical-align:-${r.descent.toFixed(2)}pt" `)}
   let t=esc(p.s);if(p.va)t=`<${p.va}>${t}</${p.va}>`;if(p.b)t=`<b>${t}</b>`;if(p.i)t=`<i>${t}</i>`;if(p.unclear)t=`<span class="unclear">${t}</span>`;return t}).join("")}
-const H=t=>htmlPieces(inline(t));
 let qCount=0,fCount=0,figCount=0,unclear=0,figBad=0;const figStore={};
 function render(){
   const blocks=parse(src.value);let html="";qCount=0;fCount=0;figCount=0;figBad=0;unclear=(src.value.match(/\[KHÔNG ĐỌC RÕ\]/g)||[]).length;
-  src.value.replace(/<=\[|-\[|<=>|<-->|-->|<--|[A-Za-z)\]][_^]\S*?[_^]/g,()=>{fCount++});
+  const H=t=>{const pieces=inline(t);fCount+=pieces.filter(p=>p.k==="f").length;return htmlPieces(pieces)};
   let d=0;const A=()=>` style="animation-delay:${Math.min(d++*25,600)}ms"`;
   for(const b of blocks){
     const ac=b.after?" after-table":"";
@@ -1053,24 +1353,81 @@ function render(){
       case"fig":{figCount++;const f=figureOf(b);const kd=esc(b.key);
         const tip=b.kind==="hinh"||figStore[b.key]?' title="Bấm để cắt lại / đổi hình"':' title="Bấm để thay bằng hình cắt từ đề"';
         if(f)html+=`<p class="fig figok anim${ac}"${A()} data-key="${kd}"${tip}>${f.png?`<img src="${f.png}" style="width:${CM(f.W).toFixed(2)}cm">`:f.svg}</p>`;
-        else{if(b.kind!=="hinh")figBad++;const lbl={ct:"Công thức cấu tạo – mã SMILES chưa đọc được",plot:"Đồ thị – chưa đọc được số liệu",ms:"Phổ MS – chưa đọc được số liệu",ir:"Phổ IR – chưa đọc được đỉnh",hinh:"Hình"}[b.kind];
-          html+=`<p class="fig anim${ac}"${A()} data-key="${kd}"${tip}><span class="figbox${b.kind!=="hinh"?" bad":""}">${lbl}: ${esc(b.text)}<em>Bấm để cắt hình từ ảnh đề</em></span></p>`}break}
-      case"ans":{const L=ansLayout(b.items),c="ABCD";const cell=(t,k)=>`<span><span class="al">${c[k]}.</span> ${H(t)}</span>`;
-        if(L===4)html+=`<div class="ans4 anim${ac}"${A()}>${b.items.map(cell).join("")}</div>`;
-        else if(L===2)html+=`<div class="ans2 anim${ac}"${A()}>${cell(b.items[0],0)}${cell(b.items[1],1)}</div><div class="ans2 anim"${A()}>${cell(b.items[2],2)}${b.items[3]!==undefined?cell(b.items[3],3):""}</div>`;
+        else{const missing=needsFigureData(b);if(missing)figBad++;
+          const lbl={ct:"Chưa dựng được công thức cấu tạo",plot:"Đồ thị – chưa đọc được số liệu",ms:"Phổ MS – chưa đọc được số liệu",ir:missing?"Phổ IR – thiếu dữ liệu đường phổ":"Phổ IR từ ảnh gốc",hinh:"Hình"}[b.kind];
+          const detail=b.kind==="ir"&&!missing?b.text.replace(/^ẢNH GỐC\s*\|?\s*/i,""):b.text;
+          html+=`<p class="fig anim${ac}"${A()} data-key="${kd}"${tip}><span class="figbox${missing?" bad":""}">${lbl}${detail?": "+esc(detail):""}<em>${b.kind==="ir"&&!missing?"Bấm để dò đường phổ hoặc dùng ảnh gốc":"Bấm để cắt hình từ ảnh đề"}</em></span></p>`}break}
+      case"figRow":{
+        const cols=b.items.length;
+        const cells=b.items.map(item=>{
+          figCount++;
+          const f=figureRowCell(item,cols);
+          if(!f&&item.kind==="ct")figBad++;
+          const label=item.label?`<span>${esc(item.label)}</span>`:"";
+          const content=f
+            ? f.png
+              ? `<img src="${f.png}" alt="${esc(item.text)}" style="width:${f.W}pt">`
+              : f.svg.replace("<svg ",`<svg style="width:${f.W}pt" `)
+            : `<span class="figbox${item.kind==="ct"?" bad":""}">${esc(item.text)}<em>Bấm để cắt từ ảnh đề</em></span>`;
+          return `<div class="fig-cell${item.below?" label-below":""}" data-key="${esc(item.key)}" title="Bấm để cắt hoặc đổi hình">${item.below?content+label:label+content}</div>`;
+        });
+        html+=`<div class="fig-row anim${ac}"${A()}>${cells.join("")}</div>`;
+        break;
+      }
+      case"ans":{const L=ansLayout(b.items),c="ABCD",withFigure=b.items.some(t=>t.figure)?" ans-with-fig":"";
+        const cell=(item,k)=>{
+          const label=`<span class="al">${c[k]}.</span>`;
+          if(!item.figure)return `<span>${label} ${H(item.text)}</span>`;
+          const fig=item.figure,f=answerFigure(item);
+          figCount++;
+          if(!f&&needsFigureData(fig))figBad++;
+          const pic=f
+            ? f.png
+              ? `<img src="${f.png}" alt="${esc(fig.text)}" style="width:${f.W}pt">`
+              : f.svg.replace("<svg ",`<svg style="width:${f.W}pt;height:${f.H}pt" `)
+            : `<span class="figbox">Cắt hình</span>`;
+          return `<span>${label}${item.text?" "+H(item.text)+" ":"&nbsp;"}<span class="ans-figure" data-key="${esc(fig.key)}" title="${esc(fig.text)} · Bấm để cắt hoặc đổi hình">${pic}</span></span>`;
+        };
+        if(L===4)html+=`<div class="ans4 anim${ac}${withFigure}"${A()}>${b.items.map(cell).join("")}</div>`;
+        else if(L===2)html+=`<div class="ans2 anim${ac}${withFigure}"${A()}>${cell(b.items[0],0)}${cell(b.items[1],1)}</div><div class="ans2 anim${withFigure}"${A()}>${cell(b.items[2],2)}${cell(b.items[3],3)}</div>`;
         else html+=b.items.map((t,k)=>`<p class="ans1 anim"${A()}>${cell(t,k)}</p>`).join("");break}
       case"table":{const cols=Math.max(...b.rows.map(r=>r.length)),need=Array(cols).fill(0);b.rows.forEach(r=>r.forEach((c,ci)=>{need[ci]=Math.max(need[ci],Math.max(1.2,CM(piecesW(inline(c)))+0.5))}));const sm=need.reduce((a,x)=>a+x,0);
         html+=`<table class="anim"${A()} style="width:16.75cm;table-layout:fixed"><colgroup>${need.map(x=>`<col style="width:${(x/sm*16.75).toFixed(2)}cm">`).join("")}</colgroup>`+b.rows.map((r,ri)=>"<tr>"+r.map(c=>ri?`<td>${H(c)}</td>`:`<th>${H(c)}</th>`).join("")+"</tr>").join("")+"</table>";break}
     }
   }
   page.innerHTML=html||`<p style="color:#9b8f97;font-family:var(--ui);text-align:center;margin-top:3cm">Dán nội dung đề vào ô bên trái, bản xem trước hiện ở đây.</p>`;
-  chips.innerHTML=`<span class="chip">Câu <b>${qCount}</b></span><span class="chip">Công thức iu iu <b>${fCount}</b></span><span class="chip">Hình <b>${figCount}</b></span>`+(figBad?`<span class="chip warn">Hình chưa dựng được <b>${figBad}</b></span>`:"")+
+  chips.innerHTML=`<span class="chip">Câu <b>${qCount}</b></span><span class="chip">Công thức <b>${fCount}</b></span><span class="chip">Hình <b>${figCount}</b></span>`+(figBad?`<span class="chip warn">Hình chưa dựng được <b>${figBad}</b></span>`:"")+
     (unclear?`<span class="chip warn">Chỗ không đọc rõ <b>${unclear}</b></span>`:"");
 }
 
 /* ================= TẠO FILE WORD ================= */
 const TW=cm=>Math.round(cm*567);
 const xe=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+function containsFraction(n){return n.type==="fraction"||!!n.children?.some(containsFraction)}
+function wordMath(n){
+  const tag=(name,body)=>`<m:${name}>${body}</m:${name}>`;
+  const run=(text,style)=>`<m:r><m:rPr><m:sty m:val="${style}"/></m:rPr><m:t xml:space="preserve">${xe(text)}</m:t></m:r>`;
+  if(n.type==="run")return n.text?run(n.text,n.role==="variable"?"i":"p"):"";
+  if(n.type==="row")return n.children.map(wordMath).join("");
+  const parts=n.children.map(wordMath);
+  if(n.type==="fraction")return tag("f",tag("num",parts[0])+tag("den",parts[1]));
+  if(n.type==="script"){
+    const [base,up,down]=parts,e=tag("e",base);
+    if(n.variant===1)return tag("sPre",tag("sub",down)+tag("sup",up)+e);
+    if(up&&down)return tag("sSubSup",e+tag("sub",down)+tag("sup",up));
+    if(up)return tag("sSup",e+tag("sup",up));
+    if(down)return tag("sSub",e+tag("sub",down));
+    return base;
+  }
+  if(n.type==="arrow"){
+    const [up,down]=parts;
+    let arrow=run(["→","←","↔","⇄","⇌"][n.variant||0],"p");
+    if(up)arrow=tag("limUpp",tag("e",arrow)+tag("lim",up));
+    if(down)arrow=tag("limLow",tag("e",arrow)+tag("lim",down));
+    return arrow;
+  }
+  return "";
+}
 const RPR_DEF=`<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="vi-VN"/>`;
 const NOKEEP=`<w:keepNext w:val="0"/><w:keepLines w:val="0"/><w:pageBreakBefore w:val="0"/><w:widowControl w:val="0"/>`;
 function stylesXML(){
@@ -1161,12 +1518,14 @@ function vfOleBin(doc,L){const enc=new TextEncoder();
     {name:"\u0003ObjInfo",data:hex2u8("000003000d00")},
     {name:"Formula.json",data:enc.encode(JSON.stringify(doc))},
     {name:"Layout.json",data:enc.encode(JSON.stringify({baselineDip:+L.base.toFixed(4),widthDip:+L.w.toFixed(4),heightDip:+L.h.toFixed(4),renderer:"DirectWrite-outline-1"}))}])}
-const APP_VER="1.9.1 · đọc Word";
+const APP_VER="1.9.7 · dò đường phổ";
 async function buildDocx(){
   const blocks=parse(src.value);const media=[],oles=[];let rid=10,pid=1,shapeDefined=false;const useOle=true;
   const runT=(p,extra="")=>{let r="";if(p.b)r+="<w:b/>";if(p.i)r+="<w:i/>";if(p.unclear)r+=`<w:highlight w:val="yellow"/>`;if(p.va)r+=`<w:vertAlign w:val="${p.va==="sub"?"subscript":"superscript"}"/>`;r+=extra;
     return `<w:r>${r?`<w:rPr>${r}</w:rPr>`:""}<w:t xml:space="preserve">${xe(p.s)}</w:t></w:r>`};
-  async function runF(doc){const r=vfSVG(doc);const svg=r.svg.replace('class="vf" ','');
+  async function runF(doc){
+    if(containsFraction(doc.root))return `<m:oMath>${wordMath(doc.root)}</m:oMath>`;
+    const r=vfSVG(doc);const svg=r.svg.replace('class="vf" ','');
     if(!useOle)return imgRun(svg,r.W,r.H,r.descent,JSON.stringify(doc),12);
     const png=await svgToPng(svg,r.W,r.H,12);const imgId="rId"+(rid++),name=`vf${media.length+1}.png`;media.push({name,blob:png,id:imgId});
     const oleId="rId"+(rid++),oname=`oleObject${oles.length+1}.bin`;
@@ -1200,9 +1559,38 @@ async function buildDocx(){
       case"eq":body+=P("EQUATION_LINE",await runs(b.text),"",af);break;
       case"fig":{const f=figureOf(b);
         if(f&&f.png){body+=P("FIGURE_CODE",await imgRun(null,f.W,f.H,0,b.kind+": "+b.text,1,f.blob),"",af);break}
-        if(f){body+=P("FIGURE_CODE",await imgRun(f.svg,f.W,f.H,0,(b.kind==="ct"?"SMILES: ":b.kind+": ")+b.text,6),"",af);break}
+        if(f){body+=P("FIGURE_CODE",await imgRun(f.svg,f.W,f.H,0,(b.kind==="ct"?"Công thức cấu tạo: ":b.kind+": ")+b.text,6),"",af);break}
         body+=P("FIGURE_CODE",`<w:r><w:rPr><w:highlight w:val="cyan"/></w:rPr><w:t xml:space="preserve">[CHÈN HÌNH THỦ CÔNG – ${xe(b.text.replace(/[_^{}]/g,""))}]</w:t></w:r>`,"",af);break}
-      case"ans":{const L=ansLayout(b.items),c="ABCD";const one=async k=>lab(c[k]+". ","0000FF")+await runs(b.items[k]);
+      case"figRow":{
+        const cols=b.items.length,total=TW(FIGURE_ROW_CM),widths=b.items.map((_,i)=>Math.round(total*(i+1)/cols)-Math.round(total*i/cols));
+        const borders=["top","left","bottom","right","insideH","insideV"].map(side=>`<w:${side} w:val="nil"/>`).join("");
+        const grid=widths.map(w=>`<w:gridCol w:w="${w}"/>`).join("");
+        let cells="";
+        for(let i=0;i<cols;i++){
+          const item=b.items[i],f=figureRowCell(item,cols);
+          const label=item.label?runT({s:item.label+(item.below?"":" ")}):"";
+          const picture=f
+            ? await imgRun(f.svg,f.W,f.H,0,item.text,6,f.blob)
+            : runT({s:`[HÌNH: ${item.text||"chưa đọc được"}]`},'<w:highlight w:val="cyan"/>');
+          const pPr=item.below?'<w:keepNext/>':"";
+          const content=P("TABLE_CELL",item.below?picture:label+picture,pPr,af)
+            +(item.below?P("TABLE_CELL",label):"");
+          cells+=`<w:tc><w:tcPr><w:tcW w:w="${widths[i]}" w:type="dxa"/><w:vAlign w:val="${item.below?"bottom":"center"}"/></w:tcPr>${content}</w:tc>`;
+        }
+        body+=`<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/><w:tblInd w:w="${TW(1.75)}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar><w:tblCaption w:val="iu iu: hàng hình"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr>${cells}</w:tr></w:tbl>`;
+        break;
+      }
+      case"ans":{const L=ansLayout(b.items),c="ABCD";const one=async k=>{
+          const item=b.items[k];
+          const label=lab(c[k]+"."+(item.figure&&!item.text?"\u00a0":" "),"0000FF");
+          const text=await runs(item.text+(item.text&&item.figure?" ":""));
+          if(!item.figure)return label+text;
+          const f=answerFigure(item);
+          const picture=f
+            ? await imgRun(f.svg,f.W,f.H,0,"iu iu: hình đáp án · "+item.figure.text,6,f.blob)
+            : runT({s:answerPlaceholder(item.figure)},'<w:highlight w:val="cyan"/>');
+          return label+text+picture;
+        };
         if(L===4){let s="";for(let k=0;k<4;k++){if(k)s+=TAB;s+=await one(k)}body+=P("ANSWER_4",s,"",af)}
         else if(L===2){body+=P("ANSWER_2",await one(0)+TAB+await one(1),"",af);body+=P("ANSWER_2",await one(2)+(b.items[3]!==undefined?TAB+await one(3):""))}
         else for(let k=0;k<b.items.length;k++)body+=P("ANSWER_1",await one(k),"",af&&k===0);break}
@@ -1220,7 +1608,7 @@ async function buildDocx(){
   if(body.endsWith("</w:tbl>"))body+=P("BODY","","",true);
   const sect=`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="${TW(.75)}" w:right="${TW(1.5)}" w:bottom="${TW(1.5)}" w:left="${TW(1)}" w:header="0" w:footer="0" w:gutter="0"/><w:cols w:space="720"/></w:sectPr>`;
   const docXML=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body>${body}${sect}</w:body></w:document>`;
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body>${body}${sect}</w:body></w:document>`;
   const zip=new JSZip();
   zip.file("[Content_Types].xml",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>`);
   zip.file("_rels/.rels",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
@@ -1258,7 +1646,7 @@ btnEx.onclick=async()=>{
   try{const blob=await buildDocx();const a=document.createElement("a");a.href=URL.createObjectURL(blob);
     const first=(src.value.match(/PHẦN[^\n]*|Câu[^\n]*/)||["De"])[0];a.download="De_soan_lai_"+new Date().toISOString().slice(0,10)+".docx";
     document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000);
-    celebrate();toast("✓ Đã tạo file Word – công thức là đối tượng iu iu, bấm đúp để sửa");}
+    celebrate();toast("✓ Đã tạo file Word");}
   catch(e){console.error(e);toast("Lỗi khi tạo file: "+esc(e.message))}
   finally{btnEx.innerHTML=old;btnEx.disabled=false}};
 function celebrate(){const r=btnEx.getBoundingClientRect();["H₂O","CO₂","O₂","NH₃","SO₄²⁻","C₂H₄","Fe³⁺","H⁺"].forEach((t,k)=>{const b=document.createElement("div");b.className="bubble";b.textContent=t;
@@ -1272,7 +1660,7 @@ function celebrate(){const r=btnEx.getBoundingClientRect();["H₂O","CO₂","O�
   function tick(){g.clearRect(0,0,W,Hh);g.strokeStyle="rgba(138,28,43,.07)";g.lineWidth=1.6*devicePixelRatio;
     rings.forEach(o=>{o.y-=o.s;o.a+=o.v;if(o.y<-.1){o.y=1.1;o.x=Math.random()}hex(o.x*W,o.y*Hh,o.r*devicePixelRatio,o.a)});if(!red)requestAnimationFrame(tick)}tick()})();
 /* ================= CẮT & LÀM SẠCH HÌNH ================= */
-const srcImgs=[];let curImg=-1,cropKey=null,selR=null,outCanvas=null,ownMode=false;
+const srcImgs=[];let curImg=-1,cropKey=null,selR=null,outCanvas=null,ownMode=false,cropIR=false,cleanOtherFigures=true;
 const cv=document.getElementById("cropCv"),cg=cv.getContext("2d"),selEl=document.getElementById("sel"),cropModal=document.getElementById("cropModal");
 function loadFiles(files,cb){[...files].forEach(f=>{if(!f.type.startsWith("image/"))return;const rd=new FileReader();rd.onload=()=>{const im=new Image();im.onload=()=>cb(im);im.src=rd.result};rd.readAsDataURL(f)})}
 function addSrc(im){srcImgs.push(im);document.getElementById("imgN").textContent=srcImgs.length;if(!cropModal.hidden){drawThumbs();showImg(srcImgs.length-1)}document.getElementById("imgN").parentNode.classList.add("pop");}
@@ -1287,7 +1675,8 @@ async function openDocx(f){
         const c=document.createElement("canvas");c.width=img.naturalWidth;c.height=img.naturalHeight;const g=c.getContext("2d");g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);g.drawImage(img,0,0);
         const W=Math.min(im.wPt||img.naturalWidth*.75,470),H=W*c.height/c.width,png=c.toDataURL("image/png");
         const blob=await new Promise(ok=>c.toBlob(ok,"image/png"));
-        figStore["hinh:ảnh "+(i+1)+" trong file Word#1"]={png,blob,W,H};addSrc(img)}catch(e){console.warn("ảnh",e)}}
+         const key="hinh:ảnh "+(i+1)+" trong file Word#1";
+         figStore[key]=figStore["row:"+key]=figStore["answer:"+key]={png,blob,W,H};addSrc(img)}catch(e){console.warn("ảnh",e)}}
     src.value=r.text;render();try{localStorage.setItem("iuiu-draft",src.value)}catch(e){}
     const st=r.stats,bad=st.ole-st.oleOk;
     toast(`✓ Đã đọc file Word: ${st.oleOk} công thức MathType/iu iu${st.omml?`, ${st.omml} công thức Word`:""}, ${r.images.length} ảnh`+(bad?` · <b>${bad} công thức không đọc được</b> (đánh dấu [CÔNG THỨC])`:""));
@@ -1305,13 +1694,17 @@ document.getElementById("fileOwn").onchange=e=>{loadFiles(e.target.files,im=>{ow
 addEventListener("paste",e=>{const its=[...(e.clipboardData||{}).items||[]].filter(i=>i.type.startsWith("image/"));if(!its.length)return;e.preventDefault();loadFiles(its.map(i=>i.getAsFile()),im=>{addSrc(im);toast("Đã dán ảnh đề")})});
 function drawThumbs(){const t=document.getElementById("thumbs");t.innerHTML="";srcImgs.forEach((im,i)=>{const x=new Image();x.src=im.src;if(i===curImg)x.className="on";x.onclick=()=>showImg(i);t.appendChild(x)})}
 let rawIm=null;
-function showRaw(im){rawIm=im;cv.width=im.width;cv.height=im.height;cg.drawImage(im,0,0);document.getElementById("cropEmpty").hidden=true;selEl.hidden=true}
+function showRaw(im){rawIm=im;selR=null;outCanvas=null;cv.width=im.width;cv.height=im.height;cg.drawImage(im,0,0);document.getElementById("cropEmpty").hidden=true;selEl.hidden=true}
 function showImg(i){curImg=i;ownMode=false;showRaw(srcImgs[i]);drawThumbs()}
 function openCrop(key,label){cropKey=key;selR=null;outCanvas=null;ownMode=false;document.getElementById("cropFor").textContent=label;
+  cropIR=/^(?:(?:row|answer):)?ir:/.test(key);
+  document.getElementById("cTrace").hidden=!cropIR;
+  document.getElementById("outHint").textContent=cropIR?"Bấm Dò đường phổ từ ảnh, hoặc khoanh vùng để giữ ảnh gốc":"Kéo chuột khoanh vùng hình trên ảnh đề";
+  document.getElementById("optClean").checked=!cropIR&&cleanOtherFigures;
   const st=figStore[key];document.getElementById("wcm").value=st?CM(st.W).toFixed(2):8;document.getElementById("wcmV").textContent=(+document.getElementById("wcm").value).toFixed(2).replace(/\.?0+$/,"").replace(".",",");
   document.getElementById("outImg").src=st&&st.png?st.png:"";document.getElementById("outHint").hidden=!!(st&&st.png);
-  cropModal.hidden=false;drawThumbs();if(srcImgs.length){showImg(curImg>=0?curImg:0)}else{cv.width=0;cv.height=0;document.getElementById("cropEmpty").hidden=false}}
-page.addEventListener("click",e=>{const el=e.target.closest("[data-key]");if(!el)return;const key=el.dataset.key;openCrop(key,key.replace(/^[a-z]+:/,"").replace(/#\d+$/,""))});
+  cropModal.hidden=false;drawThumbs();if(srcImgs.length){showImg(curImg>=0?curImg:0)}else{rawIm=null;cv.width=0;cv.height=0;document.getElementById("cropEmpty").hidden=false}}
+page.addEventListener("click",e=>{const el=e.target.closest("[data-key]");if(!el)return;const key=el.dataset.key;openCrop(key,key.replace(/^(?:(?:row|answer):)?[a-z]+:/,"").replace(/#\d+$/,""))});
 let drag=null;
 cv.addEventListener("pointerdown",e=>{if(!rawIm)return;cv.setPointerCapture(e.pointerId);const r=cv.getBoundingClientRect(),k=cv.width/r.width;drag={x:(e.clientX-r.left)*k,y:(e.clientY-r.top)*k,k}});
 cv.addEventListener("pointermove",e=>{if(!drag)return;const r=cv.getBoundingClientRect(),k=drag.k,x=(e.clientX-r.left)*k,y=(e.clientY-r.top)*k;
@@ -1326,19 +1719,144 @@ function cleanCanvas(c){const w=c.width,h=c.height,g=c.getContext("2d"),id=g.get
   for(let i=0;i<d.length;i+=4){const gy=.299*d[i]+.587*d[i+1]+.114*d[i+2],bv=Math.max(40,.299*bd[i]+.587*bd[i+1]+.114*bd[i+2]);
     let v=(gy/bv-.5)/(.86-.5);v=v<0?0:v>1?1:v;v=Math.pow(v,1.6);const o=Math.round(255*v);d[i]=d[i+1]=d[i+2]=o;d[i+3]=255}
   g.putImageData(id,0,0);return c}
+function spectrumFrame(mask,w,h){
+  function edges(horizontal){
+    const outer=horizontal?h:w,inner=horizontal?w:h,runs=[];
+    for(let a=0;a<outer;a++){
+      let start=-1,last=-1,best=null;
+      for(let b=0;b<inner;b++){
+        const i=horizontal?a*w+b:b*w+a;
+        if(!mask[i])continue;
+        if(b-last>3||start<0)start=b;
+        last=b;
+        const len=b-start+1;
+        if(len>=inner*.37&&(!best||len>best.len))best={a,start,end:b,len};
+      }
+      if(best)runs.push(best);
+    }
+    runs.sort((a,b)=>b.len-a.len);
+    const picks=[];
+    for(const r of runs)if(!picks.some(p=>Math.abs(p.a-r.a)<4))picks.push(r);
+    return picks.slice(0,14).sort((a,b)=>a.a-b.a);
+  }
+  const rows=edges(true),cols=edges(false);
+  let best=null;
+  for(const top of rows)for(const bottom of rows){
+    if(bottom.a-top.a<h*.25)continue;
+    for(const left of cols)for(const right of cols){
+      if(right.a-left.a<w*.32)continue;
+      if([top,bottom].some(r=>r.start>left.a+5||r.end<right.a-5))continue;
+      if([left,right].some(c=>c.start>top.a+5||c.end<bottom.a-5))continue;
+      const area=(right.a-left.a)*(bottom.a-top.a);
+      if(!best||area>best.area)best={left:left.a,right:right.a,top:top.a,bottom:bottom.a,area};
+    }
+  }
+  return best;
+}
+function spectrumPath(mask,w,frame){
+  const inset=3,columns=[];
+  for(let x=frame.left+inset;x<=frame.right-inset;x++){
+    const runs=[];
+    for(let y=frame.top+inset;y<=frame.bottom-inset;y++){
+      if(!mask[y*w+x])continue;
+      const last=runs.at(-1);
+      if(last&&y-last.hi<=2){last.hi=y;last.mid=(last.lo+y)/2}
+      else runs.push({x,lo:y,hi:y,mid:y,cost:0,prev:null});
+    }
+    if(runs.length)columns.push(runs);
+  }
+  if(columns.length<(frame.right-frame.left)*.8)return null;
+  for(let i=1;i<columns.length;i++){
+    const prev=columns[i-1];
+    for(const run of columns[i]){
+      run.cost=Infinity;
+      for(const a of prev){
+        const gap=Math.max(0,run.lo-a.hi,a.lo-run.hi);
+        const cost=a.cost+gap+.04*Math.abs(run.mid-a.mid);
+        if(cost<run.cost){run.cost=cost;run.prev=a}
+      }
+    }
+  }
+  let last=columns.at(-1).reduce((a,b)=>a.cost<=b.cost?a:b);
+  const best=[];
+  for(let p=last;p;p=p.prev)best.push(p);
+  best.reverse();
+  const breaks=best.filter((p,i)=>{
+    if(!i)return false;
+    const a=best[i-1],gap=Math.max(0,p.lo-a.hi,a.lo-p.hi);
+    return p.x-a.x>4||gap>5;
+  }).length;
+  if(last.cost>best.length*2.4||breaks>best.length*.1)return null;
+  return best;
+}
+function redrawSpectrum(im){
+  const scale=Math.min(1,1400/Math.max(im.width,im.height));
+  const c=document.createElement("canvas");
+  c.width=Math.round(im.width*scale);c.height=Math.round(im.height*scale);
+  const w=c.width,h=c.height,g=c.getContext("2d",{willReadFrequently:true});
+  g.fillStyle="#fff";g.fillRect(0,0,w,h);g.drawImage(im,0,0,w,h);
+  const data=g.getImageData(0,0,w,h),pixels=data.data,mask=new Uint8Array(w*h);
+  const gray=i=>(pixels[i]*299+pixels[i+1]*587+pixels[i+2]*114)/1000;
+  const neutral=i=>Math.max(pixels[i],pixels[i+1],pixels[i+2])-Math.min(pixels[i],pixels[i+1],pixels[i+2])<65;
+  for(let i=0;i<mask.length;i++)mask[i]=gray(4*i)<125&&neutral(4*i)?1:0;
+  const frame=spectrumFrame(mask,w,h);
+  const trace=frame&&spectrumPath(mask,w,frame);
+  if(!trace)return null;
+  const points=[];
+  for(let k=0;k<trace.length;k++){
+    const {x,lo,hi,mid}=trace[k];
+    let sample=-1;
+    for(let distance=3;distance<=12&&sample<0;distance++){
+      for(const y of [lo-distance,hi+distance]){
+        if(y<=frame.top+1||y>=frame.bottom-1)continue;
+        const i=4*(y*w+x);
+        if(gray(i)>175&&neutral(i)){sample=i;break}
+      }
+    }
+    if(sample>=0){
+      for(let y=lo-1;y<=hi+1;y++){
+        const i=4*(y*w+x);
+        if(gray(i)<200&&neutral(i))for(let j=0;j<3;j++)pixels[i+j]=pixels[sample+j];
+      }
+    }
+    if(hi-lo<=3){points.push([x+.5,mid+.5]);continue}
+    const previous=trace[k-1]?.mid??mid,next=trace[k+1]?.mid??mid;
+    const up=Math.abs(previous-lo)<Math.abs(previous-hi);
+    points.push([x+.2,(up?lo:hi)+.5],[x+.5,(up?hi:lo)+.5],[x+.8,Math.min(hi,Math.max(lo,next))+.5]);
+  }
+  g.putImageData(data,0,0);
+  g.beginPath();points.forEach(([x,y],i)=>{if(i)g.lineTo(x,y);else g.moveTo(x,y)});
+  g.strokeStyle="#111";g.lineWidth=1.5;g.lineCap="round";g.lineJoin="round";g.stroke();
+  const pw=frame.right-frame.left,ph=frame.bottom-frame.top;
+  const left=Math.max(0,Math.floor(frame.left-pw*.15)),top=Math.max(0,Math.floor(frame.top-ph*.10));
+  const right=Math.min(w,Math.ceil(frame.right+pw*.04)),bottom=Math.min(h,Math.ceil(frame.bottom+ph*.20));
+  const plot=document.createElement("canvas");
+  plot.width=right-left;plot.height=bottom-top;
+  plot.getContext("2d").drawImage(c,left,top,plot.width,plot.height,0,0,plot.width,plot.height);
+  return {canvas:plot,frame,points};
+}
+document.getElementById("cTrace").onclick=()=>{
+  if(!rawIm){toast("Thêm ảnh phổ trước nhé");return}
+  const result=redrawSpectrum(rawIm);
+  if(!result){toast("Chưa dò được đường phổ rõ. Bạn có thể dùng ảnh gốc.");return}
+  selR=null;selEl.hidden=true;outCanvas=result.canvas;
+  document.getElementById("outImg").src=outCanvas.toDataURL("image/png");
+  document.getElementById("outHint").hidden=true;
+  toast("✓ Đã dò đường phổ. Xem lại rồi bấm Chèn vào đề.");
+};
 function makeOut(){if(!rawIm||!selR)return;const sx=Math.round(selR.x),sy=Math.round(selR.y),sw=Math.round(selR.w),sh=Math.round(selR.h);
-  const up=Math.min(4,Math.max(1,1600/sw));const c=document.createElement("canvas");c.width=Math.round(sw*up);c.height=Math.round(sh*up);
+  const up=cropIR?1:Math.min(4,Math.max(1,1600/sw));const c=document.createElement("canvas");c.width=Math.round(sw*up);c.height=Math.round(sh*up);
   const g=c.getContext("2d");g.imageSmoothingQuality="high";g.fillStyle="#fff";g.fillRect(0,0,c.width,c.height);g.drawImage(rawIm,sx,sy,sw,sh,0,0,c.width,c.height);
   if(document.getElementById("optClean").checked)cleanCanvas(c);outCanvas=c;
   document.getElementById("outImg").src=c.toDataURL("image/png");document.getElementById("outHint").hidden=true;
   if(!ownMode){const sugg=Math.min(12,Math.max(4,sw/rawIm.width*14));document.getElementById("wcm").value=sugg;document.getElementById("wcmV").textContent=sugg.toFixed(1).replace(".",",")}}
-document.getElementById("optClean").onchange=()=>{if(selR)makeOut()};
+document.getElementById("optClean").onchange=e=>{if(!cropIR)cleanOtherFigures=e.target.checked;if(selR)makeOut()};
 document.getElementById("wcm").oninput=e=>document.getElementById("wcmV").textContent=(+e.target.value).toFixed(2).replace(/\.?0+$/,"").replace(".",",");
 document.getElementById("cCancel").onclick=()=>{cropModal.hidden=true};
 document.getElementById("cDel").onclick=()=>{delete figStore[cropKey];cropModal.hidden=true;render();toast("Đã bỏ hình đã cắt")};
 document.getElementById("cSave").onclick=()=>{if(!outCanvas){toast("Hãy kéo chuột khoanh vùng hình trước");return}
-  const wcm=+document.getElementById("wcm").value,W=wcm/2.54*72,H=W*outCanvas.height/outCanvas.width,png=outCanvas.toDataURL("image/png");
-  outCanvas.toBlob(blob=>{figStore[cropKey]={png,blob,W,H};cropModal.hidden=true;render();toast("✓ Đã chèn hình vào đề")},"image/png")};
+  const key=cropKey,wcm=+document.getElementById("wcm").value,W=wcm/2.54*72,H=W*outCanvas.height/outCanvas.width,png=outCanvas.toDataURL("image/png");
+  outCanvas.toBlob(blob=>{if(!blob)return;figStore[key]={png,blob,W,H};if(cropKey===key)cropModal.hidden=true;render();toast("✓ Đã chèn hình vào đề")},"image/png")};
 cropModal.addEventListener("click",e=>{if(e.target===cropModal)cropModal.hidden=true});
 addEventListener("keydown",e=>{if(e.key==="Escape"){cropModal.hidden=true;modal.hidden=true}});
 
