@@ -1403,31 +1403,6 @@ function render(){
 /* ================= TẠO FILE WORD ================= */
 const TW=cm=>Math.round(cm*567);
 const xe=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-function containsFraction(n){return n.type==="fraction"||!!n.children?.some(containsFraction)}
-function wordMath(n){
-  const tag=(name,body)=>`<m:${name}>${body}</m:${name}>`;
-  const run=(text,style)=>`<m:r><m:rPr><m:sty m:val="${style}"/></m:rPr><m:t xml:space="preserve">${xe(text)}</m:t></m:r>`;
-  if(n.type==="run")return n.text?run(n.text,n.role==="variable"?"i":"p"):"";
-  if(n.type==="row")return n.children.map(wordMath).join("");
-  const parts=n.children.map(wordMath);
-  if(n.type==="fraction")return tag("f",tag("num",parts[0])+tag("den",parts[1]));
-  if(n.type==="script"){
-    const [base,up,down]=parts,e=tag("e",base);
-    if(n.variant===1)return tag("sPre",tag("sub",down)+tag("sup",up)+e);
-    if(up&&down)return tag("sSubSup",e+tag("sub",down)+tag("sup",up));
-    if(up)return tag("sSup",e+tag("sup",up));
-    if(down)return tag("sSub",e+tag("sub",down));
-    return base;
-  }
-  if(n.type==="arrow"){
-    const [up,down]=parts;
-    let arrow=run(["→","←","↔","⇄","⇌"][n.variant||0],"p");
-    if(up)arrow=tag("limUpp",tag("e",arrow)+tag("lim",up));
-    if(down)arrow=tag("limLow",tag("e",arrow)+tag("lim",down));
-    return arrow;
-  }
-  return "";
-}
 const RPR_DEF=`<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="vi-VN"/>`;
 const NOKEEP=`<w:keepNext w:val="0"/><w:keepLines w:val="0"/><w:pageBreakBefore w:val="0"/><w:widowControl w:val="0"/>`;
 function stylesXML(){
@@ -1518,13 +1493,12 @@ function vfOleBin(doc,L){const enc=new TextEncoder();
     {name:"\u0003ObjInfo",data:hex2u8("000003000d00")},
     {name:"Formula.json",data:enc.encode(JSON.stringify(doc))},
     {name:"Layout.json",data:enc.encode(JSON.stringify({baselineDip:+L.base.toFixed(4),widthDip:+L.w.toFixed(4),heightDip:+L.h.toFixed(4),renderer:"DirectWrite-outline-1"}))}])}
-const APP_VER="1.9.7 · dò đường phổ";
+const APP_VER="iuiu";
 async function buildDocx(){
   const blocks=parse(src.value);const media=[],oles=[];let rid=10,pid=1,shapeDefined=false;const useOle=true;
   const runT=(p,extra="")=>{let r="";if(p.b)r+="<w:b/>";if(p.i)r+="<w:i/>";if(p.unclear)r+=`<w:highlight w:val="yellow"/>`;if(p.va)r+=`<w:vertAlign w:val="${p.va==="sub"?"subscript":"superscript"}"/>`;r+=extra;
     return `<w:r>${r?`<w:rPr>${r}</w:rPr>`:""}<w:t xml:space="preserve">${xe(p.s)}</w:t></w:r>`};
   async function runF(doc){
-    if(containsFraction(doc.root))return `<m:oMath>${wordMath(doc.root)}</m:oMath>`;
     const r=vfSVG(doc);const svg=r.svg.replace('class="vf" ','');
     if(!useOle)return imgRun(svg,r.W,r.H,r.descent,JSON.stringify(doc),12);
     const png=await svgToPng(svg,r.W,r.H,12);const imgId="rId"+(rid++),name=`vf${media.length+1}.png`;media.push({name,blob:png,id:imgId});
@@ -1860,7 +1834,7 @@ document.getElementById("cSave").onclick=()=>{if(!outCanvas){toast("Hãy kéo ch
 cropModal.addEventListener("click",e=>{if(e.target===cropModal)cropModal.hidden=true});
 addEventListener("keydown",e=>{if(e.key==="Escape"){cropModal.hidden=true;modal.hidden=true}});
 
-document.getElementById("ver").textContent="Bản "+APP_VER;
+document.getElementById("ver").textContent=APP_VER;
 let saved=null;try{saved=localStorage.getItem("iuiu-draft")}catch(e){}
 src.value=saved&&saved.trim()?saved:SAMPLE;setZoom(innerWidth<900?.5:.8);render();
 </script>
